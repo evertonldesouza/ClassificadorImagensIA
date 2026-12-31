@@ -18,6 +18,11 @@ const copyStaticPlugin = {
         copyFileSync(file, resolve(outDir, file));
       }
     }
+    const gif = 'Assets/img/ClassificadorIa.gif';
+    if (existsSync(gif)) {
+      mkdirSync(resolve(outDir, 'Assets/img'), { recursive: true });
+      copyFileSync(gif, resolve(outDir, gif));
+    }
   },
 };
 

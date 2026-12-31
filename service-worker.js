@@ -1,136 +1,155 @@
-const CACHE_VERSION = 'v4';
-const CACHE_STATIC  = `classificador-static-${CACHE_VERSION}`;
-const CACHE_MODELS  = `classificador-models-${CACHE_VERSION}`;
+const CACHE_VERSION = 'v5';
+const CACHE_STATIC = `classificador-static-${CACHE_VERSION}`;
+const CACHE_MODELS = `classificador-models-${CACHE_VERSION}`;
 
-const STATIC_FILES = [
-  '/',
-  '/index.html',
-  '/manifest.json',
-  '/Assets/css/style.css',
-  '/Assets/js/script.js',
-];
-
-const CDN_FILES = [
-  'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js',
-  'https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js',
-  'https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js',
-];
+function getAppShellUrls() {
+  const scope = self.registration.scope;
+  return [
+    new URL('./', scope).href,
+    new URL('./index.html', scope).href,
+    new URL('./manifest.json', scope).href,
+  ];
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    Promise.all([
-      caches.open(CACHE_STATIC).then((cache) =>
-        cache.addAll(STATIC_FILES).catch((err) =>
-          console.warn('[SW] Falha ao cachear estáticos:', err)
-        )
-      ),
-      caches.open(CACHE_MODELS).then((cache) =>
-        cache.addAll(CDN_FILES).catch((err) =>
-          console.warn('[SW] Falha ao cachear CDNs:', err)
-        )
-      ),
-    ])
-  );
-  self.skipWaiting();
-});
-
-self.addEventListener('activate', (event) => {
-  const CACHES_VALIDOS = [CACHE_STATIC, CACHE_MODELS];
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys
-          .filter((key) => !CACHES_VALIDOS.includes(key))
-          .map((key) => caches.delete(key))
-      )
-    ).then(() => {
-      self.clients.claim();
-      return self.clients.matchAll().then(clients => {
-        clients.forEach(client => {
-          client.postMessage({ type: 'SW_UPDATED' });
-        });
-      });
+    caches.open(CACHE_STATIC).then(async (cache) => {
+      const urls = getAppShellUrls();
+      await Promise.allSettled(urls.map((url) => cache.add(url)));
     })
   );
 });
 
-self.addEventListener('fetch', (event) => {
-  const url = event.request.url;
-  if (event.request.method !== 'GET') return;
-  if (url.startsWith('chrome-extension://')) return;
-
-  if (isModelWeight(url)) {
-    event.respondWith(cacheFirst(event.request, CACHE_MODELS));
-    return;
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
   }
-
-  if (isCDN(url)) {
-    event.respondWith(modelWeightFirst(event.request, CACHE_MODELS));
-    return;
-  }
-
-  event.respondWith(networkFirst(event.request, CACHE_STATIC));
 });
 
-async function cacheFirst(request, cacheName) {
-  const cached = await caches.match(request);
-  if (cached) return cached;
-  try {
-    const response = await fetch(request);
-    if (response.ok) {
-      const cache = await caches.open(cacheName);
-      cache.put(request, response.clone());
-    }
-    return response;
-  } catch {
-    return new Response('Recurso indisponível offline.', { status: 503 });
+self.addEventListener('activate', (event) => {
+  const cachesValidos = [CACHE_STATIC, CACHE_MODELS];
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((key) => !cachesValidos.includes(key))
+            .map((key) => caches.delete(key))
+        )
+      )
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (request.method !== 'GET') {
+    return;
   }
+
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(request.url);
+  } catch {
+    return;
+  }
+
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    return;
+  }
+
+  if (isModelWeight(parsedUrl)) {
+    event.respondWith(cacheFirstModel(request));
+    return;
+  }
+
+  if (isFontAsset(parsedUrl)) {
+    event.respondWith(cacheFirstAsset(request, CACHE_STATIC));
+    return;
+  }
+
+  if (parsedUrl.origin === self.location.origin) {
+    event.respondWith(networkFirstSameOrigin(request));
+  }
+});
+
+async function cacheFirstModel(request) {
+  const cached = await caches.match(request);
+  if (cached) {
+    return cached;
+  }
+
+  const response = await fetch(request);
+  if (response.ok) {
+    const cache = await caches.open(CACHE_MODELS);
+    cache.put(request, response.clone());
+  }
+  return response;
 }
 
-async function modelWeightFirst(request, cacheName) {
+async function cacheFirstAsset(request, cacheName) {
   const cached = await caches.match(request);
-  if (cached) return cached;
-  try {
-    const response = await fetch(request);
-    if (response.ok) {
-      const cache = await caches.open(cacheName);
-      cache.put(request, response.clone());
-    }
-    return response;
-  } catch {
-    return fetch(request);
+  if (cached) {
+    return cached;
   }
+
+  const response = await fetch(request);
+  if (response.ok) {
+    const cache = await caches.open(cacheName);
+    cache.put(request, response.clone());
+  }
+  return response;
 }
 
-async function networkFirst(request, cacheName) {
+async function networkFirstSameOrigin(request) {
   try {
     const response = await fetch(request);
     if (response.ok) {
-      const cache = await caches.open(cacheName);
+      const cache = await caches.open(CACHE_STATIC);
       cache.put(request, response.clone());
     }
     return response;
   } catch {
     const cached = await caches.match(request);
-    if (cached) return cached;
-    if (request.headers.get('accept')?.includes('text/html')) {
-      const fallback = await caches.match('/index.html');
-      if (fallback) return fallback;
+    if (cached) {
+      return cached;
     }
-    return new Response('Você está offline e este recurso não está em cache.', { status: 503 });
+
+    if (
+      request.mode === 'navigate' ||
+      request.headers.get('accept')?.includes('text/html')
+    ) {
+      const scope = self.registration.scope;
+      const fallback =
+        (await caches.match(new URL('./index.html', scope).href)) ||
+        (await caches.match(new URL('./', scope).href));
+      if (fallback) {
+        return fallback;
+      }
+    }
+
+    return new Response('Recurso indisponivel offline.', {
+      status: 503,
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    });
   }
 }
 
-function isCDN(url) {
-  return url.includes('cdn.jsdelivr.net') ||
-         url.includes('unpkg.com') ||
-         url.includes('cdnjs.cloudflare.com');
+function isFontAsset(parsedUrl) {
+  return (
+    parsedUrl.hostname === 'fonts.googleapis.com' ||
+    parsedUrl.hostname === 'fonts.gstatic.com'
+  );
 }
 
-function isModelWeight(url) {
-  return url.includes('storage.googleapis.com') ||
-         url.includes('tfhub.dev') ||
-         /\.(bin|pb)(\?|$)/.test(url) ||
-         url.includes('model.json') ||
-         url.includes('group1-shard');
+function isModelWeight(parsedUrl) {
+  const href = parsedUrl.href;
+  return (
+    parsedUrl.hostname === 'storage.googleapis.com' ||
+    parsedUrl.hostname === 'tfhub.dev' ||
+    /\.(bin|pb)(\?|$)/.test(parsedUrl.pathname) ||
+    href.includes('model.json') ||
+    href.includes('group1-shard')
+  );
 }

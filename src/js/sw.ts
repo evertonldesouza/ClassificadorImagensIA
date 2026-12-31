@@ -1,45 +1,53 @@
 /**
  * Registro e gerenciamento do Service Worker (PWA).
- * Habilita uso offline, cache de modelos/CDN e notifica sobre atualizações.
+ * Evita abortar downloads em andamento no primeiro acesso (sem reload forçado
+ * quando não havia controller prévio) e coordena atualizações explícitas via
+ * mensagem SKIP_WAITING.
  */
 
 import { els } from './ui.ts';
 
+let registroAtual: ServiceWorkerRegistration | null = null;
+let recargaSolicitadaPeloUsuario = false;
+let ouvintesRegistrados = false;
+
 /**
- * Registra o Service Worker na raiz do domínio.
+ * Registra o Service Worker no escopo relativo da aplicação (compatível com
+ * raiz `/` e subdiretórios do GitHub Pages como `/ClassificadorImagensIA/`).
  */
 export function registrarSW(): void {
   if (!('serviceWorker' in navigator)) {
     return;
   }
 
+  const tinhaControllerInicial = Boolean(navigator.serviceWorker.controller);
+
   navigator.serviceWorker
     .register('./service-worker.js', { scope: './' })
     .then((registro) => {
-      // eslint-disable-next-line no-console
-      console.log('[SW] Registrado com sucesso:', registro.scope);
+      registroAtual = registro;
 
-      // Se há um SW waiting (nova versão), exibe banner de atualização.
-      if (registro.waiting) {
+      if (registro.waiting && tinhaControllerInicial) {
         exibirBannerAtualizacao();
       }
 
       registro.addEventListener('updatefound', () => {
         const novoSW = registro.installing;
-        if (!novoSW) {return;}
+        if (!novoSW) {
+          return;
+        }
         novoSW.addEventListener('statechange', () => {
           if (
             novoSW.state === 'installed' &&
-            navigator.serviceWorker.controller
+            tinhaControllerInicial &&
+            Boolean(navigator.serviceWorker.controller)
           ) {
-            // Nova versão instalada e há um controller ativo → atualização disponível.
             exibirBannerAtualizacao();
           }
         });
       });
     })
     .catch((err) => {
-       
       console.warn('[SW] Falha ao registrar Service Worker:', err);
     });
 }
@@ -48,42 +56,68 @@ export function registrarSW(): void {
  * Exibe o banner de nova versão disponível.
  */
 function exibirBannerAtualizacao(): void {
-  const swBanner = els.swBanner as HTMLElement | null;
+  const swBanner = els.swBanner;
   const btnSwUpdate = els.btnSwUpdate as HTMLButtonElement | null;
-  if (!swBanner || !btnSwUpdate) {return;}
+  if (!swBanner || !btnSwUpdate) {
+    return;
+  }
   swBanner.classList.remove('hidden');
   btnSwUpdate.onclick = aplicarAtualizacaoSW;
 }
 
 /**
- * Aplica a atualização do Service Worker (skip waiting + recarrega).
+ * Solicita ativação imediata do Service Worker em `waiting` e aguarda o evento
+ * `controllerchange` para recarregar a página com segurança.
  */
 export function aplicarAtualizacaoSW(): void {
-  if (navigator.serviceWorker?.controller) {
-    navigator.serviceWorker.controller.postMessage({ type: 'SKIP_WAITING' });
+  if (!navigator.serviceWorker) {
+    return;
   }
-  navigator.serviceWorker.ready.then((reg) => {
-    reg.waiting?.postMessage({ type: 'SKIP_WAITING' });
-  });
-  window.location.reload();
+
+  recargaSolicitadaPeloUsuario = true;
+  els.swBanner?.classList.add('hidden');
+
+  if (registroAtual?.waiting) {
+    registroAtual.waiting.postMessage({ type: 'SKIP_WAITING' });
+    return;
+  }
+
+  navigator.serviceWorker.ready
+    .then((reg) => {
+      registroAtual = reg;
+      if (reg.waiting) {
+        reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+      } else {
+        window.location.reload();
+      }
+    })
+    .catch(() => {
+      window.location.reload();
+    });
 }
 
 /**
- * Escuta mensagens do SW (ex.: SW_UPDATED) e eventos de controllerchange.
+ * Escuta mensagens do SW e eventos de `controllerchange`, recarregando apenas
+ * quando uma atualização explícita foi confirmada pelo usuário.
  */
 export function ouvirAtualizacaoSW(): void {
-  if (!navigator.serviceWorker) {return;}
+  if (!navigator.serviceWorker || ouvintesRegistrados) {
+    return;
+  }
+  ouvintesRegistrados = true;
 
   navigator.serviceWorker.addEventListener('message', (event) => {
-    if (event.data?.type === 'SW_UPDATED') {
+    if (event.data?.type === 'SW_UPDATED' && navigator.serviceWorker.controller) {
       exibirBannerAtualizacao();
     }
   });
 
-  let refreshing = false;
+  let recarregando = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (refreshing) {return;}
-    refreshing = true;
+    if (!recargaSolicitadaPeloUsuario || recarregando) {
+      return;
+    }
+    recarregando = true;
     window.location.reload();
   });
 }

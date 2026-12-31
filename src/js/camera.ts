@@ -1,9 +1,10 @@
 /**
  * Controle da câmera: inicialização, troca de dispositivo, parada, captura
- * de foto e classificação em tempo real dos frames do vídeo.
+ * de foto e classificação em tempo real dos frames do vídeo (com trava contra
+ * empilhamento concorrente de inferências WebGL).
  */
 
-import { els, showToast } from './ui.ts';
+import { els, showToast, renderHistoricoUI } from './ui.ts';
 import { getModelo, getModeloName } from './models.ts';
 import {
   isModoEducativo,
@@ -16,11 +17,11 @@ import {
   waitForImageLoad,
 } from './classifier.ts';
 import { salvarHistoricoEntry } from './history.ts';
-import { renderHistoricoUI } from './ui.ts';
 
 let stream: MediaStream | null = null;
 let currentCameraDeviceId: string | null = null;
 let analisandoTempoReal = false;
+let frameEmAnalise = false;
 let animationFrameId: number | null = null;
 
 /**
@@ -42,7 +43,7 @@ export async function startWebcam(deviceId: string | null = null): Promise<void>
 }
 
 /**
- * Abre o stream de vídeo e exibe no elemento .
+ * Abre o stream de vídeo e exibe no elemento `<video>`.
  *
  * @param deviceId - ID do dispositivo de câmera.
  */
@@ -59,12 +60,12 @@ export async function abrirCamera(deviceId: string | null): Promise<void> {
   const videoPreview = els.videoPreview as HTMLVideoElement;
   videoPreview.srcObject = stream;
   videoPreview.classList.remove('hidden');
-  const imagemPreview = els.imagemPreview as HTMLImageElement;
-  imagemPreview.classList.add('hidden');
-  const bboxCanvas = els.bboxCanvas as HTMLCanvasElement;
-  bboxCanvas.classList.add('hidden');
+  els.imagemPreview?.classList.add('hidden');
+  els.bboxCanvas?.classList.add('hidden');
   const cameraControls = document.getElementById('camera-controls');
-  if (cameraControls) {cameraControls.classList.remove('hidden');}
+  if (cameraControls) {
+    cameraControls.classList.remove('hidden');
+  }
 }
 
 /**
@@ -76,11 +77,15 @@ export function pararCamera(): void {
     stream = null;
   }
   pararAnaliseTempoReal();
-  const videoPreview = els.videoPreview as HTMLVideoElement;
-  videoPreview.srcObject = null;
-  videoPreview.classList.add('hidden');
+  const videoPreview = els.videoPreview as HTMLVideoElement | null;
+  if (videoPreview) {
+    videoPreview.srcObject = null;
+    videoPreview.classList.add('hidden');
+  }
   const cameraControls = document.getElementById('camera-controls');
-  if (cameraControls) {cameraControls.classList.add('hidden');}
+  if (cameraControls) {
+    cameraControls.classList.add('hidden');
+  }
 }
 
 /**
@@ -107,7 +112,7 @@ export async function trocarCamera(): Promise<void> {
  * Captura uma foto do frame atual da câmera e classifica.
  */
 export async function capturarFoto(): Promise<void> {
-  const videoPreview = els.videoPreview as HTMLVideoElement;
+  const videoPreview = els.videoPreview as HTMLVideoElement | null;
   if (!videoPreview || !stream) {
     showToast('Câmera não ativa', 'warning');
     return;
@@ -128,8 +133,7 @@ export async function capturarFoto(): Promise<void> {
   imagemPreview.src = dataUrl;
   imagemPreview.classList.remove('hidden');
   videoPreview.classList.add('hidden');
-  const bboxCanvas = els.bboxCanvas as HTMLCanvasElement;
-  bboxCanvas.classList.add('hidden');
+  els.bboxCanvas?.classList.add('hidden');
 
   await waitForImageLoad(imagemPreview);
   const results = await classificarElemento(imagemPreview);
@@ -148,10 +152,7 @@ export async function capturarFoto(): Promise<void> {
   if (isModoEducativo() && getModeloName() === 'mobilenet') {
     const modelo = getModelo();
     if (modelo) {
-      renderizarAtivacoes(
-        els.imagemPreview as HTMLImageElement,
-        modelo,
-      );
+      renderizarAtivacoes(imagemPreview, modelo);
     }
   }
 }
@@ -160,7 +161,9 @@ export async function capturarFoto(): Promise<void> {
  * Inicia a classificação contínua dos frames da câmera (tempo real).
  */
 export function iniciarAnaliseTempoReal(): void {
-  if (analisandoTempoReal || !stream) {return;}
+  if (analisandoTempoReal || !stream) {
+    return;
+  }
   analisandoTempoReal = true;
   loopAnaliseTempoReal();
 }
@@ -170,6 +173,7 @@ export function iniciarAnaliseTempoReal(): void {
  */
 export function pararAnaliseTempoReal(): void {
   analisandoTempoReal = false;
+  frameEmAnalise = false;
   if (animationFrameId) {
     cancelAnimationFrame(animationFrameId);
     animationFrameId = null;
@@ -184,22 +188,29 @@ export function isAnalisandoTempoReal(): boolean {
 }
 
 /**
- * Loop de classificação de frames (throttled via requestAnimationFrame).
+ * Loop de classificação de frames com trava `frameEmAnalise` para evitar
+ * concorrência excessiva de tensores durante o `requestAnimationFrame`.
  */
 function loopAnaliseTempoReal(): void {
-  if (!analisandoTempoReal || !stream) {return;}
+  if (!analisandoTempoReal || !stream) {
+    return;
+  }
 
-  const video = els.videoPreview as HTMLVideoElement;
-  if (video.readyState >= 2) {
+  const video = els.videoPreview as HTMLVideoElement | null;
+  if (video && video.readyState >= 2 && !frameEmAnalise) {
+    frameEmAnalise = true;
     classificarElemento(video)
       .then((results) => {
-        desenharResultados(results);
-        if (getModeloName() === 'coco-ssd') {
-          desenharBoundingBoxes(results);
+        if (!analisandoTempoReal) {
+          return;
         }
+        desenharResultados(results);
       })
       .catch(() => {
         // Ignora erros intermitentes de frame no tempo real.
+      })
+      .finally(() => {
+        frameEmAnalise = false;
       });
   }
 
