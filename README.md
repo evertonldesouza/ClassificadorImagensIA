@@ -345,29 +345,8 @@ ClassificadorImagensIA/
 ## 👨‍💻 Autor
 
 **Everton L.de Souza** — Desenvolvedor .NET e entusiasta de IA aplicada ao front-end.  
-📍 Bauru, SP, Brasil  
+📍 Barra Bonita, SP, Brasil  
 💼 [LinkedIn](https://www.linkedin.com/in/evertonldesouza/) • 🌐 [GitHub](https://github.com/evertonldesouza)
-
----
-
-## 🦸‍♂️ Superpowers
-
-Este projeto adota a metodologia [**Superpowers**](https://github.com/obra/superpowers) — um framework de skills para agentes de codificação — como padrão de desenvolvimento. Todas as alterações no código devem seguir o fluxo:
-
-1. **`brainstorming`** — definir o escopo com o usuário antes de escrever código
-2. **`writing-plans`** — quebrar a tarefa em passos de 2–5 minutos com caminhos exatos de arquivos
-3. **`test-driven-development`** — escrever testes primeiro (red/green/refactor)
-4. **`executing-plans`** ou **`subagent-driven-development`** — implementar com revisão contínua
-5. **`verification-before-completion`** — rodar lint, type-check e testes antes de commitar
-6. **`requesting-code-review`** — revisar o código contra o plano
-7. **`finishing-a-development-branch`** — verificar e preparar o merge
-
-### Arquivos de suporte
-
-| Arquivo | Propósito |
-|---------|-----------|
-| `CLAUDE.md` | Instruções para agentes usar Superpowers neste projeto |
-| `.superpowers/skills/classificador-imagens/SKILL.md` | Skill específica do domínio de classificação de imagens |
 
 ---
 

@@ -2,7 +2,7 @@
  * Ponto de entrada da aplicação.
  * Conecta módulos (UI, modelo, classificador, câmera, histórico, SW),
  * configura ouvintes de evento, atalhos de teclado e inicia o carregamento
- * do modelo padrão.
+ * resiliente do modelo padrão com suporte a nova tentativa.
  */
 
 import {
@@ -14,12 +14,18 @@ import {
   copiarParaClipboard,
   renderHistoricoUI,
 } from './ui.ts';
-import { carregarModelo, getModelo, getModeloName } from './models.ts';
+import {
+  carregarModelo,
+  getModelo,
+  getModeloName,
+  type NomeModelo,
+} from './models.ts';
 import {
   processarImagemUrl,
   desenharResultados,
   desenharBoundingBoxes,
   comprimirImagem,
+  classificarElemento,
 } from './classifier.ts';
 import {
   initModoEducativo,
@@ -48,32 +54,83 @@ import {
 import { traduzir } from './i18n.ts';
 
 let ultimoResultado: { className: string; probability: number; bbox?: number[] }[] = [];
+let ultimoModeloSolicitado: NomeModelo = 'mobilenet';
 
 /**
- * Seleciona o modelo nos cards e no select, e dispara o carregamento.
- *
- * @param name - Nome do modelo a selecionar.
+ * Sincroniza visualmente e via ARIA os cards e o `<select>` do modelo selecionado.
  */
-export function selectModelo(name: 'mobilenet' | 'coco-ssd'): void {
-  document.querySelectorAll('.modelo-card').forEach((c) => c.classList.remove('active'));
-  const card = document.querySelector(`.modelo-card[data-model="${name}"]`);
-  if (card) {card.classList.add('active');}
+function sincronizarCardsModelo(name: NomeModelo): void {
+  document.querySelectorAll('.modelo-card').forEach((c) => {
+    const ativo = c.getAttribute('data-model') === name;
+    c.classList.toggle('active', ativo);
+    c.setAttribute('aria-pressed', String(ativo));
+  });
 
   const sel = document.getElementById('modelo-select') as HTMLSelectElement | null;
   if (sel) {
     sel.value = name;
+  }
+}
+
+/**
+ * Seleciona o modelo nos cards e no select, disparando o carregamento/retry.
+ *
+ * @param name - Nome do modelo a selecionar.
+ */
+export function selectModelo(name: NomeModelo): void {
+  ultimoModeloSolicitado = name;
+  sincronizarCardsModelo(name);
+
+  const sel = document.getElementById('modelo-select') as HTMLSelectElement | null;
+  if (sel) {
     sel.dispatchEvent(new Event('change'));
   }
 }
 
 /**
- * Alterna o modelo ativo e recarrega se necessário.
+ * Alterna o modelo ativo (ou reexecuta o carregamento caso o modelo atual tenha falhado).
  */
 async function handleModeloChange(): Promise<void> {
-  const novo = (els.modeloSelect as HTMLSelectElement).value;
-  if (novo === getModeloName()) {return;}
-  showToast(`Trocando para ${novo} — aguarde`, 'warning', 2000);
-  await carregarModelo(novo as 'mobilenet' | 'coco-ssd');
+  const sel = els.modeloSelect as HTMLSelectElement | null;
+  const novo = ((sel?.value as NomeModelo | undefined) || ultimoModeloSolicitado);
+  ultimoModeloSolicitado = novo;
+
+  if (novo === getModeloName() && getModelo() !== null) {
+    return;
+  }
+
+  if (getModelo() !== null) {
+    showToast(`Trocando para ${novo === 'coco-ssd' ? 'COCO-SSD' : 'MobileNet'} — aguarde`, 'warning', 2000);
+  }
+
+  try {
+    await carregarModelo(novo);
+    sincronizarCardsModelo(getModeloName());
+
+    // Se já há uma imagem aberta no preview, reclassifica automaticamente com o novo modelo
+    const imagemPreview = els.imagemPreview as HTMLImageElement | null;
+    if (
+      imagemPreview &&
+      !imagemPreview.classList.contains('hidden') &&
+      imagemPreview.src &&
+      imagemPreview.naturalWidth > 0
+    ) {
+      const results = await classificarElemento(imagemPreview);
+      ultimoResultado = results;
+      desenharResultados(results);
+      if (getModeloName() === 'coco-ssd') {
+        desenharBoundingBoxes(results);
+      } else {
+        els.bboxCanvas?.classList.add('hidden');
+        if (isModoEducativo()) {
+          renderizarAtivacoes(imagemPreview, getModelo());
+        }
+      }
+    }
+  } catch (err) {
+    sincronizarCardsModelo(getModeloName());
+    showToast(`Não foi possível carregar ${novo}: ${(err as Error).message}`, 'error');
+  }
 }
 
 /**
@@ -84,9 +141,10 @@ async function handleModeloChange(): Promise<void> {
 async function handleFiles(e: Event): Promise<void> {
   const target = e.target as HTMLInputElement | null;
   const files = Array.from(target?.files || []);
-  if (!files.length) {return;}
-  const areaUpload = els.areaUpload as HTMLElement;
-  areaUpload.classList.add('hidden');
+  if (!files.length) {
+    return;
+  }
+  els.areaUpload?.classList.add('hidden');
 
   for (const file of files) {
     if (!file.type.startsWith('image/')) {
@@ -100,22 +158,28 @@ async function handleFiles(e: Event): Promise<void> {
 
     const compressed = await comprimirImagem(file);
     const imgUrl = URL.createObjectURL(compressed);
-    await processarImagemUrl(imgUrl, file.name);
-    URL.revokeObjectURL(imgUrl);
+    try {
+      await processarImagemUrl(imgUrl, file.name);
+      const imagemPreview = els.imagemPreview as HTMLImageElement;
+      ultimoResultado = await classificarElemento(imagemPreview);
 
-    if (isModoEducativo() && getModeloName() === 'mobilenet') {
-      const modelo = getModelo();
-      if (modelo) {
-        renderizarAtivacoes(
-          els.imagemPreview as HTMLImageElement,
-          modelo,
-        );
+      if (isModoEducativo() && getModeloName() === 'mobilenet') {
+        const modelo = getModelo();
+        if (modelo) {
+          renderizarAtivacoes(imagemPreview, modelo);
+        }
       }
+    } finally {
+      URL.revokeObjectURL(imgUrl);
     }
   }
 
-  if (target) {target.value = '';}
-  if (files.length > 1) {showToast(`${files.length} imagens analisadas`, 'success');}
+  if (target) {
+    target.value = '';
+  }
+  if (files.length > 1) {
+    showToast(`${files.length} imagens analisadas`, 'success');
+  }
 }
 
 /**
@@ -124,6 +188,9 @@ async function handleFiles(e: Event): Promise<void> {
 function baixarResultado(): void {
   const imagemPreview = els.imagemPreview as HTMLImageElement;
   const src = imagemPreview.src;
+  if (!src) {
+    return;
+  }
   const link = document.createElement('a');
   link.href = src;
   link.download = 'classificacao-ia.jpg';
@@ -142,9 +209,7 @@ async function compartilharResultado(): Promise<void> {
   }
 
   const topResult = ultimoResultado.length
-    ? traduzir(
-        ultimoResultado[0].className ?? 'minha imagem',
-      )
+    ? traduzir(ultimoResultado[0].className ?? 'minha imagem')
     : 'minha imagem';
 
   try {
@@ -196,19 +261,22 @@ function copiarResultado(): void {
  * Limpa a análise atual (preview, resultado, câmera).
  */
 function limparAnaliseAtual(): void {
-  const imagemPreview = els.imagemPreview as HTMLImageElement;
-  const videoPreview = els.videoPreview as HTMLVideoElement;
-  const bboxCanvas = els.bboxCanvas as HTMLCanvasElement;
-  imagemPreview.classList.add('hidden');
-  videoPreview.classList.add('hidden');
-  bboxCanvas.classList.add('hidden');
-  imagemPreview.src = '';
+  const imagemPreview = els.imagemPreview as HTMLImageElement | null;
+  const videoPreview = els.videoPreview as HTMLVideoElement | null;
+  const bboxCanvas = els.bboxCanvas as HTMLCanvasElement | null;
+  imagemPreview?.classList.add('hidden');
+  videoPreview?.classList.add('hidden');
+  bboxCanvas?.classList.add('hidden');
+  if (imagemPreview) {
+    imagemPreview.removeAttribute('src');
+  }
   pararCamera();
   limparAtivacoes();
-  const resultado = els.resultado as HTMLElement;
-  resultado.innerHTML = '<div class="resultado-empty">// aguardando análise</div>';
-  const acoesResultado = els.acoesResultado as HTMLElement;
-  acoesResultado.classList.add('hidden');
+  const resultado = els.resultado;
+  if (resultado) {
+    resultado.innerHTML = '<div class="resultado-empty">// aguardando análise</div>';
+  }
+  els.acoesResultado?.classList.add('hidden');
   ultimoResultado = [];
 }
 
@@ -216,69 +284,98 @@ function limparAnaliseAtual(): void {
  * Configura todos os ouvintes de evento da aplicação.
  */
 function configurarOuvintes(): void {
-  // Seleção de modelo (cards)
+  // Seleção de modelo (cards com suporte a mouse e teclado)
   document.querySelectorAll('.modelo-card').forEach((card) => {
-    card.addEventListener('click', () => {
+    const acionarCard = () => {
       const name = card.getAttribute('data-model');
       if (name === 'mobilenet' || name === 'coco-ssd') {
         selectModelo(name);
       }
+    };
+
+    card.addEventListener('click', acionarCard);
+    card.addEventListener('keydown', (ev) => {
+      const keyEvent = ev as KeyboardEvent;
+      if (keyEvent.key === 'Enter' || keyEvent.key === ' ') {
+        keyEvent.preventDefault();
+        acionarCard();
+      }
     });
   });
 
-  // Troca de modelo via <select>
-  (els.modeloSelect as HTMLSelectElement).addEventListener('change', handleModeloChange);
+  // Troca de modelo via <select> e botão de retry em caso de erro
+  els.modeloSelect?.addEventListener('change', () => {
+    void handleModeloChange();
+  });
+
+  els.btnRetryModelo?.addEventListener('click', () => {
+    void handleModeloChange();
+  });
 
   // Upload / drag & drop
-  const uploadInput = els.uploadInput as HTMLInputElement;
-  uploadInput.addEventListener('change', handleFiles);
-  const btnUpload = els.btnUpload as HTMLButtonElement;
-  btnUpload.addEventListener('click', () => {
-    const areaUpload = els.areaUpload as HTMLElement;
-    areaUpload.classList.remove('hidden');
+  els.uploadInput?.addEventListener('change', (e) => {
+    void handleFiles(e);
+  });
+  els.btnUpload?.addEventListener('click', () => {
+    els.areaUpload?.classList.remove('hidden');
   });
 
-  const areaUpload = els.areaUpload as HTMLElement;
-  areaUpload.addEventListener('dragover', (e) => {
-    e.preventDefault();
-    areaUpload.classList.add('dragover');
-  });
-  areaUpload.addEventListener('dragleave', () => {
-    areaUpload.classList.remove('dragover');
-  });
-  areaUpload.addEventListener('drop', (e) => {
-    e.preventDefault();
-    areaUpload.classList.remove('dragover');
-    if (!e.dataTransfer) {return;}
-    const files = Array.from(e.dataTransfer.files).filter((f) =>
-      f.type.startsWith('image/'),
-    );
-    if (files.length) {
-      handleFiles({ target: { files } } as unknown as Event);
-    }
-  });
+  const areaUpload = els.areaUpload;
+  if (areaUpload) {
+    areaUpload.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      areaUpload.classList.add('dragover');
+    });
+    areaUpload.addEventListener('dragleave', () => {
+      areaUpload.classList.remove('dragover');
+    });
+    areaUpload.addEventListener('drop', (e) => {
+      e.preventDefault();
+      areaUpload.classList.remove('dragover');
+      if (!e.dataTransfer) {
+        return;
+      }
+      const files = Array.from(e.dataTransfer.files).filter((f) =>
+        f.type.startsWith('image/'),
+      );
+      if (files.length) {
+        void handleFiles({ target: { files } } as unknown as Event);
+      }
+    });
+  }
 
   // Câmera
-  const btnWebcam = els.btnWebcam as HTMLButtonElement;
-  btnWebcam.addEventListener('click', () => startWebcam());
-  const btnCapturar = els.btnCapturar as HTMLButtonElement;
-  btnCapturar.addEventListener('click', capturarFoto);
-  const btnParar = els.btnParar as HTMLButtonElement;
-  btnParar.addEventListener('click', pararCamera);
-  const btnTrocarCamera = els.btnTrocarCamera as HTMLButtonElement;
-  btnTrocarCamera.addEventListener('click', trocarCamera);
+  els.btnWebcam?.addEventListener('click', () => {
+    void startWebcam();
+  });
+  els.btnCapturar?.addEventListener('click', () => {
+    void capturarFoto();
+  });
+  els.btnParar?.addEventListener('click', pararCamera);
+  els.btnTrocarCamera?.addEventListener('click', () => {
+    void trocarCamera();
+  });
 
   // Ações do resultado
-  const btnLimpar = els.btnLimpar as HTMLButtonElement;
-  btnLimpar.addEventListener('click', limparAnaliseAtual);
-  const btnDownload = els.btnDownload as HTMLButtonElement;
-  btnDownload.addEventListener('click', baixarResultado);
-  const btnCompartilhar = els.btnCompartilhar as HTMLButtonElement;
-  btnCompartilhar.addEventListener('click', compartilharResultado);
-  const btnCopiar = document.getElementById('btn-copiar-resultado');
-  if (btnCopiar) {
-    btnCopiar.addEventListener('click', copiarResultado);
-  }
+  els.btnLimpar?.addEventListener('click', limparAnaliseAtual);
+  els.btnDownload?.addEventListener('click', baixarResultado);
+  els.btnCompartilhar?.addEventListener('click', () => {
+    void compartilharResultado();
+  });
+  document.getElementById('btn-copiar-resultado')?.addEventListener('click', copiarResultado);
+
+  // Atualizar painel educativo imediatamente quando ativado sobre uma imagem já aberta
+  document.getElementById('btn-modo-educativo')?.addEventListener('click', () => {
+    const imagemPreview = els.imagemPreview as HTMLImageElement | null;
+    if (
+      isModoEducativo() &&
+      getModeloName() === 'mobilenet' &&
+      imagemPreview &&
+      !imagemPreview.classList.contains('hidden')
+    ) {
+      renderizarAtivacoes(imagemPreview, getModelo());
+    }
+  });
 
   // Toggle classificação em tempo real da câmera
   const btnTempoReal = document.getElementById('btn-tempo-real');
@@ -301,36 +398,40 @@ function configurarOuvintes(): void {
   }
 
   // Limite de confiança
-  const confThreshold = els.confThreshold as HTMLInputElement;
-  confThreshold.addEventListener('input', function () {
-    const confThresholdValue = els.confThresholdValue as HTMLElement;
-    confThresholdValue.textContent = `${this.value}%`;
-    localStorage.setItem('ia_conf_threshold', this.value);
-    if (ultimoResultado.length) {
-      desenharResultados(ultimoResultado);
-      if (getModeloName() === 'coco-ssd') {
-        desenharBoundingBoxes(ultimoResultado);
+  const confThreshold = els.confThreshold as HTMLInputElement | null;
+  if (confThreshold) {
+    confThreshold.addEventListener('input', function () {
+      const confThresholdValue = els.confThresholdValue;
+      if (confThresholdValue) {
+        confThresholdValue.textContent = `${this.value}%`;
+      }
+      localStorage.setItem('ia_conf_threshold', this.value);
+      if (ultimoResultado.length) {
+        desenharResultados(ultimoResultado);
+        if (getModeloName() === 'coco-ssd') {
+          desenharBoundingBoxes(ultimoResultado);
+        }
+      }
+    });
+    const savedThreshold = localStorage.getItem('ia_conf_threshold');
+    if (savedThreshold !== null) {
+      confThreshold.value = savedThreshold;
+      const confThresholdValue = els.confThresholdValue;
+      if (confThresholdValue) {
+        confThresholdValue.textContent = `${savedThreshold}%`;
       }
     }
-  });
-  const savedThreshold = localStorage.getItem('ia_conf_threshold');
-  if (savedThreshold !== null && confThreshold) {
-    confThreshold.value = savedThreshold;
-    const confThresholdValue = els.confThresholdValue as HTMLElement;
-    confThresholdValue.textContent = `${savedThreshold}%`;
   }
 
   // Histórico
-  const btnLimparHistorico = els.btnLimparHistorico as HTMLButtonElement;
-  btnLimparHistorico.addEventListener('click', () => {
+  els.btnLimparHistorico?.addEventListener('click', () => {
     mostrarModalConfirmacao(() => {
       limparHistorico();
       renderHistoricoUI();
       showToast('Histórico limpo');
     });
   });
-  const btnExportHistorico = els.btnExportHistorico as HTMLButtonElement;
-  btnExportHistorico.addEventListener('click', () => {
+  els.btnExportHistorico?.addEventListener('click', () => {
     const blob = exportarHistoricoBlob();
     if (!blob) {
       showToast('Nenhum histórico para exportar', 'warning');
@@ -348,20 +449,19 @@ function configurarOuvintes(): void {
   });
 
   // Tema
-  const themeToggle = els.themeToggle as HTMLButtonElement;
-  themeToggle.addEventListener('click', toggleTheme);
+  els.themeToggle?.addEventListener('click', toggleTheme);
 
   // SW atualização
-  const btnSwUpdate = els.btnSwUpdate as HTMLButtonElement;
-  btnSwUpdate.addEventListener('click', aplicarAtualizacaoSW);
+  els.btnSwUpdate?.addEventListener('click', aplicarAtualizacaoSW);
 
   // Atalhos de teclado
   document.addEventListener('keydown', (e) => {
-    // Ignora se o usuário está digitando em um input
     const target = e.target as HTMLElement | null;
     if (
       target &&
-      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.classList.contains('modelo-card'))
     ) {
       return;
     }
@@ -369,64 +469,46 @@ function configurarOuvintes(): void {
       limparAnaliseAtual();
       pararAnaliseTempoReal();
     } else if (e.key === 'c' || e.key === 'C') {
-      // Ativa/desativa câmera
-      const btnWebcam = els.btnWebcam as HTMLButtonElement;
-      if (!btnWebcam.disabled) {
-        const videoPreview = els.videoPreview as HTMLVideoElement;
-        if (videoPreview.srcObject) {
+      const btnWebcam = els.btnWebcam as HTMLButtonElement | null;
+      if (btnWebcam && !btnWebcam.disabled) {
+        const videoPreview = els.videoPreview as HTMLVideoElement | null;
+        if (videoPreview?.srcObject) {
           pararCamera();
         } else {
-          startWebcam();
+          void startWebcam();
         }
       }
     } else if (e.key === 'r' || e.key === 'R') {
-      capturarFoto();
+      void capturarFoto();
     } else if (e.key === '1') {
       selectModelo('mobilenet');
-      carregarModelo('mobilenet');
     } else if (e.key === '2') {
       selectModelo('coco-ssd');
-      carregarModelo('coco-ssd');
     }
   });
 }
 
 /**
-/**
  * Inicialização da aplicação.
  */
 async function init(): Promise<void> {
-  // Tema inicial
   checkInitialTheme();
-
-  // Modo educativo
   initModoEducativo();
-
-  // Ouvintes
   configurarOuvintes();
+  renderHistoricoUI();
 
-  // Carrega modelo padrão
+  // Registra ouvintes do SW antes do registro, sem disparar reload no 1º claim
+  ouvirAtualizacaoSW();
+  registrarSW();
+
   try {
     await carregarModelo('mobilenet');
   } catch (err) {
     showToast(`Erro ao carregar modelo: ${(err as Error).message}`, 'error');
-    const statusModelo = els.statusModelo as HTMLElement;
-    const statusModeloText = els.statusModeloText as HTMLElement;
-    statusModelo.className = 'status-error';
-    statusModeloText.textContent = 'Erro ao carregar modelo';
   }
-
-  // Histórico inicial
-  renderHistoricoUI();
-
-  // Service Worker + atualizações
-  registrarSW();
-  ouvirAtualizacaoSW();
 }
 
-// Expõe selectModelo no escopo global para compatibilidade
-// com qualquer referência inline remanescente no HTML.
 (window as unknown as { selectModelo?: typeof selectModelo }).selectModelo =
   selectModelo;
 
-init();
+void init();

@@ -1,52 +1,63 @@
 /**
- * Camada de interface do usuário: referências aos elementos DOM,
+ * Camada de interface do usuário: referências dinâmicas aos elementos DOM,
  * utilitários de toast, tema (claro/escuro) e modal de confirmação.
- * Mantida separada da lógica de negócio para facilitar manutenção.
+ * Mantida separada da lógica de negócio para facilitar manutenção e testes.
  */
 
 import { traduzir } from './i18n.ts';
 import { listarHistorico } from './history.ts';
 
-/** Referências aos elementos DOM usados pela aplicação. */
-export const els: Record<string, HTMLElement | null> = {
-  btnWebcam: document.getElementById('btn-webcam'),
-  btnUpload: document.getElementById('btn-upload'),
-  uploadInput: document.getElementById('upload-imagem'),
-  areaUpload: document.getElementById('area-upload'),
-  imagemPreview: document.getElementById('imagem-preview'),
-  videoPreview: document.getElementById('video-preview'),
-  bboxCanvas: document.getElementById('bbox-canvas'),
-  previewWrapper: document.getElementById('preview-wrapper'),
-  resultado: document.getElementById('resultado'),
-  acoesResultado: document.getElementById('acoes-resultado'),
-  historico: document.getElementById('historico'),
-  historicoLista: document.getElementById('historico-lista'),
-  estatisticas: document.getElementById('estatisticas'),
-  statusModelo: document.getElementById('status-modelo'),
-  statusModeloText: document.getElementById('status-modelo-text'),
-  modeloSelect: document.getElementById('modelo-select'),
-  modeloProgresso: document.getElementById('modelo-progresso'),
-  modeloProgressoBar: document.getElementById('modelo-progresso-bar'),
-  modeloProgressoText: document.getElementById('modelo-progresso-text'),
-  btnCapturar: document.getElementById('btn-capturar'),
-  btnTrocarCamera: document.getElementById('btn-trocar-camera'),
-  btnParar: document.getElementById('btn-parar'),
-  btnCompartilhar: document.getElementById('btn-compartilhar'),
-  btnDownload: document.getElementById('btn-download'),
-  btnLimpar: document.getElementById('btn-limpar'),
-  btnLimparHistorico: document.getElementById('btn-limpar-historico'),
-  btnExportHistorico: document.getElementById('btn-export-historico'),
-  themeToggle: document.getElementById('theme-toggle'),
-  totalAnalises: document.getElementById('total-analises'),
-  maisFrequente: document.getElementById('mais-frequente'),
-  confThreshold: document.getElementById('conf-threshold'),
-  confThresholdValue: document.getElementById('conf-threshold-value'),
-  modalContainer: document.getElementById('modal-container'),
-  swBanner: document.getElementById('sw-update-banner'),
-  btnSwUpdate: document.getElementById('btn-sw-update'),
-  btnModeloMobileNet: document.querySelector('.modelo-card[data-model="mobilenet"]'),
-  btnModeloCoco: document.querySelector('.modelo-card[data-model="coco-ssd"]'),
+const ELEMENT_SELECTORS: Record<string, () => HTMLElement | null> = {
+  btnWebcam: () => document.getElementById('btn-webcam'),
+  btnUpload: () => document.getElementById('btn-upload'),
+  uploadInput: () => document.getElementById('upload-imagem'),
+  areaUpload: () => document.getElementById('area-upload'),
+  imagemPreview: () => document.getElementById('imagem-preview'),
+  videoPreview: () => document.getElementById('video-preview'),
+  bboxCanvas: () => document.getElementById('bbox-canvas'),
+  previewWrapper: () => document.getElementById('preview-wrapper'),
+  resultado: () => document.getElementById('resultado'),
+  acoesResultado: () => document.getElementById('acoes-resultado'),
+  historico: () => document.getElementById('historico'),
+  historicoLista: () => document.getElementById('historico-lista'),
+  estatisticas: () => document.getElementById('estatisticas'),
+  statusModelo: () => document.getElementById('status-modelo'),
+  statusModeloText: () => document.getElementById('status-modelo-text'),
+  btnRetryModelo: () => document.getElementById('btn-retry-modelo'),
+  modeloSelect: () => document.getElementById('modelo-select'),
+  modeloProgresso: () => document.getElementById('modelo-progresso'),
+  modeloProgressoBar: () => document.getElementById('modelo-progresso-bar'),
+  modeloProgressoText: () => document.getElementById('modelo-progresso-text'),
+  btnCapturar: () => document.getElementById('btn-capturar'),
+  btnTrocarCamera: () => document.getElementById('btn-trocar-camera'),
+  btnParar: () => document.getElementById('btn-parar'),
+  btnCompartilhar: () => document.getElementById('btn-compartilhar'),
+  btnDownload: () => document.getElementById('btn-download'),
+  btnLimpar: () => document.getElementById('btn-limpar'),
+  btnLimparHistorico: () => document.getElementById('btn-limpar-historico'),
+  btnExportHistorico: () => document.getElementById('btn-export-historico'),
+  themeToggle: () => document.getElementById('theme-toggle'),
+  totalAnalises: () => document.getElementById('total-analises'),
+  maisFrequente: () => document.getElementById('mais-frequente'),
+  confThreshold: () => document.getElementById('conf-threshold'),
+  confThresholdValue: () => document.getElementById('conf-threshold-value'),
+  modalContainer: () => document.getElementById('modal-container'),
+  swBanner: () => document.getElementById('sw-update-banner'),
+  btnSwUpdate: () => document.getElementById('btn-sw-update'),
+  btnModeloMobileNet: () => document.querySelector('.modelo-card[data-model="mobilenet"]'),
+  btnModeloCoco: () => document.querySelector('.modelo-card[data-model="coco-ssd"]'),
 };
+
+/** Referências dinâmicas aos elementos DOM usados pela aplicação. */
+export const els: Record<string, HTMLElement | null> = new Proxy(
+  {} as Record<string, HTMLElement | null>,
+  {
+    get(_target, prop: string) {
+      const resolver = ELEMENT_SELECTORS[prop];
+      return resolver ? resolver() : null;
+    },
+  },
+);
 
 /**
  * Exibe um toast (notificação temporária) na tela.
@@ -85,7 +96,6 @@ export async function copiarParaClipboard(texto: string): Promise<boolean> {
     await navigator.clipboard.writeText(texto);
     return true;
   } catch {
-    // Fallback para navegadores antigos
     const textarea = document.createElement('textarea');
     textarea.value = texto;
     textarea.setAttribute('readonly', '');
@@ -121,7 +131,7 @@ export function toggleTheme(): boolean {
  */
 export function checkInitialTheme(): boolean {
   const temaSalvo = localStorage.getItem('ia_tema');
-  const prefersLight = window.matchMedia?.('(prefers-color-scheme: light)').matches;
+  const prefersLight = Boolean(window.matchMedia?.('(prefers-color-scheme: light)').matches);
   const isLight = temaSalvo ? temaSalvo === 'light' : prefersLight;
   if (isLight) {
     document.body.classList.add('light');
@@ -138,8 +148,10 @@ export function checkInitialTheme(): boolean {
 export function atualizarIconeTema(isLight: boolean): void {
   const iconMoon = document.getElementById('theme-icon-moon');
   const iconSun = document.getElementById('theme-icon-sun');
-  const btn = els.themeToggle as HTMLButtonElement;
-  if (!btn) {return;}
+  const btn = els.themeToggle as HTMLButtonElement | null;
+  if (!btn) {
+    return;
+  }
 
   if (isLight) {
     iconMoon?.classList.add('hidden');
@@ -159,23 +171,36 @@ export function atualizarIconeTema(isLight: boolean): void {
  * @param texto - Texto a exibir.
  */
 export function setModelStatus(estado: 'loading' | 'ready' | 'error', texto: string): void {
-  const statusModelo = els.statusModelo as HTMLElement;
-  const statusModeloText = els.statusModeloText as HTMLElement;
-  statusModelo.className = `status-${estado}`;
-  statusModeloText.textContent = texto;
+  const statusModelo = els.statusModelo;
+  const statusModeloText = els.statusModeloText;
+  const btnRetry = els.btnRetryModelo;
+
+  if (statusModelo) {
+    statusModelo.className = `status-${estado}`;
+  }
+  if (statusModeloText) {
+    statusModeloText.textContent = texto;
+  }
+  if (btnRetry) {
+    btnRetry.classList.toggle('hidden', estado !== 'error');
+  }
 }
 
 /**
- * Mostra/esconde a barra de progresso do modelo e atualiza valores.
+ * Atualiza os valores da barra de progresso do modelo.
  *
  * @param percent - Percentual (0-100).
  * @param texto - Texto opcional.
  */
 export function atualizarProgresso(percent: number, texto = ''): void {
-  const bar = els.modeloProgressoBar as HTMLElement;
-  const text = els.modeloProgressoText as HTMLElement;
-  bar.style.width = `${percent}%`;
-  text.textContent = texto || '';
+  const bar = els.modeloProgressoBar;
+  const text = els.modeloProgressoText;
+  if (bar) {
+    bar.style.width = `${percent}%`;
+  }
+  if (text) {
+    text.textContent = texto || '';
+  }
 }
 
 /**
@@ -211,21 +236,26 @@ export function mostrarModalConfirmacao(onConfirm: () => void): void {
     fechar();
   });
   overlay.addEventListener('click', (e) => {
-    if (e.target === overlay) {fechar();}
+    if (e.target === overlay) {
+      fechar();
+    }
   });
 }
 
 /**
  * Renderiza o histórico de análises e as estatísticas resumidas na UI.
- * Lê os dados do módulo de histórico e atualiza o DOM.
  */
 export function renderHistoricoUI(): void {
   const arr = listarHistorico();
-  const historico = els.historico as HTMLElement;
-  const historicoLista = els.historicoLista as HTMLElement;
-  const estatisticas = els.estatisticas as HTMLElement;
-  const totalAnalises = els.totalAnalises as HTMLElement;
-  const maisFrequente = els.maisFrequente as HTMLElement;
+  const historico = els.historico;
+  const historicoLista = els.historicoLista;
+  const estatisticas = els.estatisticas;
+  const totalAnalises = els.totalAnalises;
+  const maisFrequente = els.maisFrequente;
+
+  if (!historico || !historicoLista || !estatisticas || !totalAnalises || !maisFrequente) {
+    return;
+  }
 
   if (!arr.length) {
     historico.classList.add('hidden');
@@ -242,12 +272,25 @@ export function renderHistoricoUI(): void {
       h.results && h.results[0]
         ? traduzir(h.results[0].className)
         : '—';
-    div.innerHTML = `
-      <div>
-        <div class="historico-item-nome">${h.nome || 'Imagem'}</div>
-        <div class="historico-item-data">${new Date(h.date).toLocaleString()}</div>
-      </div>
-      <div class="historico-item-resultado">${topResult}</div>`;
+
+    const leftWrap = document.createElement('div');
+    const nomeDiv = document.createElement('div');
+    nomeDiv.className = 'historico-item-nome';
+    nomeDiv.textContent = h.nome || 'Imagem';
+
+    const dataDiv = document.createElement('div');
+    dataDiv.className = 'historico-item-data';
+    dataDiv.textContent = new Date(h.date).toLocaleString();
+
+    leftWrap.appendChild(nomeDiv);
+    leftWrap.appendChild(dataDiv);
+
+    const resultadoDiv = document.createElement('div');
+    resultadoDiv.className = 'historico-item-resultado';
+    resultadoDiv.textContent = topResult;
+
+    div.appendChild(leftWrap);
+    div.appendChild(resultadoDiv);
     historicoLista.appendChild(div);
   });
 
@@ -257,9 +300,11 @@ export function renderHistoricoUI(): void {
   const freq: Record<string, number> = {};
   arr.forEach((item) => {
     const top = item.results?.[0]?.className || null;
-    if (!top) {return;}
+    if (!top) {
+      return;
+    }
     freq[top] = (freq[top] || 0) + 1;
   });
   const mais = Object.keys(freq).sort((a, b) => freq[b] - freq[a])[0] || '-';
-  maisFrequente.textContent = mais;
+  maisFrequente.textContent = traduzir(mais);
 }

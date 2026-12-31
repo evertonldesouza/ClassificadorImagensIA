@@ -1,7 +1,8 @@
 {
   "name": "Classificador de Imagens IA",
   "short_name": "ClassificadorIA",
-  "start_url": "/",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "background_color": "#07080f",
   "theme_color": "#6c8bff",
